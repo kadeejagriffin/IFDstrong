@@ -44,6 +44,7 @@ module.exports = async function handler(req, res) {
       body: JSON.stringify({
         model: "claude-haiku-5-5",
         max_tokens: 600,
+        temperature: 0,
         tools: [TOOL],
         tool_choice: { type: "tool", name: "log_food" },
         messages: [{
