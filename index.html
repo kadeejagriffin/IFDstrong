@@ -794,7 +794,17 @@ function beep(n, hz, gap, dur) {
     }
   } catch(e) {}
 }
+function say(text) {
+  try { if (!window.speechSynthesis) return; speechSynthesis.cancel(); const u = new SpeechSynthesisUtterance(text); u.volume = 1; u.rate = 1.05; speechSynthesis.speak(u); } catch (e) {}
+}
 function cue(run) { if (run) beep(3, 1320, 0.28, 0.2); else beep(2, 700, 0.4, 0.3); }
+function voiceFor(ph) {
+  if (!ph) return "Workout done. Nice work.";
+  if (/warm/i.test(ph.n)) return "Warm up walk. 5 minutes.";
+  if (/cool/i.test(ph.n)) return "Cool down walk. You got it.";
+  if (ph.run) return ph.s ? `Run, ${ph.s >= 60 ? (ph.s / 60) + " minute" + (ph.s === 60 ? "" : "s") : ph.s + " seconds"}. ${ph.rep || ""}` : "Run the mile. Go.";
+  return `Walk, ${ph.s >= 60 ? (ph.s / 60) + " minute" + (ph.s === 60 ? "" : "s") : ph.s + " seconds"}.`;
+}
 function phasesFor(day, mile) {
   const p = [{n:"Warm up walk", s:300, run:false}];
   if (mile) { p.push({n:"Run 1 mile", s:null, run:true}); p.push({n:"Cool down walk", s:300, run:false}); return p; }
@@ -835,14 +845,14 @@ function nextPhase(auto) {
   if (ph.s === null) { S.mile = Math.round(T.el); save(); }
   T.k++;
   if (T.k >= T.p.length) return finishTimer();
-  cue(T.p[T.k].run);
+  cue(T.p[T.k].run); setTimeout(() => { if (T) say(voiceFor(T.p[T.k])); }, 900);
   startPhase();
 }
 function finishTimer() {
   stopAudio();
   S.done[T.day + "-run"] = true; save();
   clearInterval(T.h); T = null;
-  $("tm").hidden = true; beep(3); render();
+  $("tm").hidden = true; beep(3); say("Workout done. Nice work."); render();
 }
 /* Pocket mode: the whole interval workout is rendered as one audio track.
    Audio keeps playing with the screen locked, so the beeps still reach you. */
@@ -894,7 +904,7 @@ function openTimer(mile, screenOn) {
   try { if (navigator.audioSession) navigator.audioSession.type = "ambient"; } catch (e) {}
   try { actx = actx || new (window.AudioContext || window.webkitAudioContext)(); actx.resume(); } catch(e) {}
   T = {p: phasesFor(day, mile), k:0, day: day.i, mile};
-  $("tm").hidden = false; startPhase(); cue(false);
+  $("tm").hidden = false; startPhase(); cue(false); say(voiceFor(T.p[0]));
   keepAwake();
   T.h = setInterval(tick, 250);
 }
