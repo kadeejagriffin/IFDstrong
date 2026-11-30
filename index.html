@@ -204,6 +204,11 @@ details.gl>summary span{font-family:Barlow,sans-serif;font-weight:500;font-size:
 .diff{font-weight:600}
 .toast{position:fixed;left:50%;bottom:calc(84px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 18px;border-radius:999px;font-weight:600;z-index:6;max-width:90vw}
 .toast[hidden]{display:none}
+.tl{position:fixed;inset:0;z-index:12;background:rgba(10,8,8,.88);color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;touch-action:none;user-select:none;-webkit-user-select:none}
+.tl[hidden]{display:none}
+.tl p{font-family:"Barlow Condensed",sans-serif;font-size:40px;font-weight:700;margin:0}
+.tl button{min-height:64px;padding:0 28px;border-radius:999px;border:2px solid #fff;background:transparent;color:#fff;font-size:18px;font-weight:600}
+.tl button.hold{background:var(--hi);color:var(--onhi);border-color:var(--hi)}
 @media(prefers-reduced-motion:reduce){.tm{transition:none}}
 </style>
 </head>
@@ -286,8 +291,10 @@ details.gl>summary span{font-family:Barlow,sans-serif;font-weight:500;font-size:
     <button class="pri" id="tmPause">Pause</button>
     <button id="tmSkip">Skip</button>
     <button id="tmStop">End</button>
+    <button id="tmLock">Lock taps</button>
   </div>
 </div>
+<div class="tl" id="tapLock" hidden><p>Taps locked</p><button id="tlHold">Hold 2 seconds to unlock</button></div>
 
 <script>
 {
@@ -419,7 +426,7 @@ function renderToday() {
   $("tasks").innerHTML = day.tasks.map(t => {
     const on = isDone(day.i, t.k);
     const extra = t.mile && S.mile ? ` Your time: ${mmss(S.mile)}.` : "";
-    const btn = t.iv || t.mile ? `<button class="go" data-timer="${t.mile ? "mile" : "iv"}">${t.mile ? "Start mile test" : "Start run timer"}</button>${t.mile ? "" : `<p style="margin-top:8px;font-size:14px">Works with your phone locked in your pocket. Volume up. 3 high beeps means run, 2 low beeps means walk.</p><label style="display:flex;gap:10px;align-items:center;margin-top:8px;font-size:14px;min-height:44px"><input type="checkbox" id="mixChk" ${S.mix ? "checked" : ""} style="width:22px;height:22px"> Try playing over my music (test it first)</label>`}` : "";
+    const btn = t.mile ? `<button class="go" data-timer="mile">Start mile test</button>` : t.iv ? `<div class="picks"><button class="go" style="margin-top:0" data-timer="screen">Timer, keeps my music</button><button class="lg" data-timer="pocket">Pocket timer</button></div><p style="margin-top:8px;font-size:14px"><b>Keeps my music:</b> screen stays on, beeps play over your music or podcast. <b>Pocket timer:</b> works with the phone locked, but pauses your music. 3 high beeps means run, 2 low beeps means walk.</p>` : "";
     return `<div class="task ${on?"on":""}"><button class="chk" data-k="${t.k}" aria-pressed="${on}" aria-label="Mark ${esc(t.t)} done">${CHECK}</button><div><h3>${esc(t.t)}</h3><p>${esc(t.x + extra)}</p>${btn}</div></div>`;
   }).join("");
   $("memo").innerHTML = day.note ? `<p class="memo">${esc(day.note)}</p>` : "";
@@ -775,17 +782,19 @@ function toast(msg) { const t = $("toast"); t.textContent = msg; t.hidden = fals
 
 /* run timer */
 let T = null, actx = null;
-function beep(n) {
+function beep(n, hz, gap, dur) {
   try {
     if (!actx) return;
+    hz = hz || 880; gap = gap || 0.22; dur = dur || 0.18;
     for (let j = 0; j < n; j++) {
-      const o = actx.createOscillator(), g = actx.createGain(), at = actx.currentTime + j*0.22;
-      o.frequency.value = 880; o.connect(g); g.connect(actx.destination);
-      g.gain.setValueAtTime(0.25, at); g.gain.exponentialRampToValueAtTime(0.001, at + 0.18);
-      o.start(at); o.stop(at + 0.2);
+      const o = actx.createOscillator(), g = actx.createGain(), at = actx.currentTime + j*gap;
+      o.type = "square"; o.frequency.value = hz; o.connect(g); g.connect(actx.destination);
+      g.gain.setValueAtTime(0.6, at); g.gain.exponentialRampToValueAtTime(0.001, at + dur);
+      o.start(at); o.stop(at + dur + 0.02);
     }
   } catch(e) {}
 }
+function cue(run) { if (run) beep(3, 1320, 0.28, 0.2); else beep(2, 700, 0.4, 0.3); }
 function phasesFor(day, mile) {
   const p = [{n:"Warm up walk", s:300, run:false}];
   if (mile) { p.push({n:"Run 1 mile", s:null, run:true}); p.push({n:"Cool down walk", s:300, run:false}); return p; }
@@ -818,6 +827,7 @@ function tick() {
   const now = Date.now(), dt = (now - T.mark) / 1000; T.mark = now;
   if (T.up) T.el += dt; else T.left -= dt;
   if (!T.up && T.left <= 0) return nextPhase(true);
+  if (!T.up && T.p[T.k].s >= 20) { const sec = Math.ceil(T.left); if (sec <= 3 && sec >= 1 && T.lastTick !== sec) { T.lastTick = sec; beep(1, 1000, 0.1, 0.08); } }
   paintTimer();
 }
 function nextPhase(auto) {
@@ -825,7 +835,7 @@ function nextPhase(auto) {
   if (ph.s === null) { S.mile = Math.round(T.el); save(); }
   T.k++;
   if (T.k >= T.p.length) return finishTimer();
-  beep(T.p[T.k].run ? 2 : 1);
+  cue(T.p[T.k].run);
   startPhase();
 }
 function finishTimer() {
@@ -865,12 +875,12 @@ function buildTrack(phases) {
   return URL.createObjectURL(new Blob([data], {type: "audio/wav"}));
 }
 function buzz(pattern) { try { navigator.vibrate && navigator.vibrate(pattern); } catch (e) {} }
-function openTimer(mile) {
+function openTimer(mile, screenOn) {
   const day = days[S.sel];
-  if (!mile) {
+  if (!mile && !screenOn) {
     const p = phasesFor(day, false), starts = [];
     let acc = 0; for (const ph of p) { starts.push(acc); acc += ph.s; }
-    try { if (navigator.audioSession) navigator.audioSession.type = S.mix ? "ambient" : "playback"; } catch (e) {}
+    try { if (navigator.audioSession) navigator.audioSession.type = "playback"; } catch (e) {}
     const url = buildTrack(p), audio = new Audio(url);
     audio.preload = "auto";
     T = {p, starts, k: -1, day: day.i, mile: false, audio, url, up: false, left: p[0].s, el: 0};
@@ -881,11 +891,17 @@ function openTimer(mile) {
     T.h = setInterval(tickAudio, 250); tickAudio();
     return;
   }
+  try { if (navigator.audioSession) navigator.audioSession.type = "ambient"; } catch (e) {}
   try { actx = actx || new (window.AudioContext || window.webkitAudioContext)(); actx.resume(); } catch(e) {}
   T = {p: phasesFor(day, mile), k:0, day: day.i, mile};
-  $("tm").hidden = false; startPhase(); beep(1);
+  $("tm").hidden = false; startPhase(); cue(false);
+  keepAwake();
   T.h = setInterval(tick, 250);
 }
+let wake = null;
+async function keepAwake() { try { if ("wakeLock" in navigator) wake = await navigator.wakeLock.request("screen"); } catch (e) {} }
+function letSleep() { try { if (wake) wake.release(); } catch (e) {} wake = null; }
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && T && !T.audio) keepAwake(); });
 function tickAudio() {
   if (!T || !T.audio) return;
   const t = T.audio.currentTime;
@@ -894,6 +910,12 @@ function tickAudio() {
   T.left = T.starts[k] + T.p[k].s - t;
   paintTimer();
 }
+$("tmLock").onclick = () => { $("tapLock").hidden = false; };
+{ let ht = null; const hb = $("tlHold");
+  const down = e => { e.preventDefault(); hb.classList.add("hold"); hb.textContent = "Keep holding..."; ht = setTimeout(() => { $("tapLock").hidden = true; hb.classList.remove("hold"); hb.textContent = "Hold 2 seconds to unlock"; }, 2000); };
+  const up = () => { clearTimeout(ht); hb.classList.remove("hold"); hb.textContent = "Hold 2 seconds to unlock"; };
+  hb.addEventListener("pointerdown", down); hb.addEventListener("pointerup", up); hb.addEventListener("pointerleave", up); hb.addEventListener("pointercancel", up);
+  hb.addEventListener("contextmenu", e => e.preventDefault()); }
 $("tmPause").onclick = () => {
   if (!T) return;
   if (T.audio) {
@@ -907,7 +929,7 @@ $("tmSkip").onclick = () => {
   if (T.audio) { const k = T.k + 1; if (k >= T.p.length) { finishTimer(); return; } T.audio.currentTime = T.starts[k]; tickAudio(); return; }
   nextPhase(false);
 };
-function stopAudio() { if (T && T.audio) { T.audio.pause(); URL.revokeObjectURL(T.url); } }
+function stopAudio() { if (T && T.audio) { T.audio.pause(); URL.revokeObjectURL(T.url); } letSleep(); $("tapLock").hidden = true; }
 $("tmStop").onclick = () => { if (!T) return; if (T.up) { S.mile = Math.round(T.el); save(); } stopAudio(); clearInterval(T.h); T = null; $("tm").hidden = true; render(); };
 
 /* events */
@@ -935,14 +957,13 @@ document.addEventListener("click", e => {
   if (b.id === "mAdd") { const n = $("mN").value.trim(); if (!n) return; addFood([{n, c: $("mC").value, p: $("mP").value}]); $("mN").value = $("mC").value = $("mP").value = ""; return; }
   if (b.dataset.del) { const l = todayFood().slice(); l.splice(+b.dataset.del, 1); if (l.length) S.food[S.sel] = l; else delete S.food[S.sel]; save(); renderFood(); return; }
   if (b.dataset.re) { const f = window._rec[+b.dataset.re]; if (f) addFood([f]); return; }
-  if (b.dataset.timer) { openTimer(b.dataset.timer === "mile"); return; }
+  if (b.dataset.timer) { openTimer(b.dataset.timer === "mile", b.dataset.timer === "screen"); return; }
   if (b.id === "prev") { S.sel = clamp(S.sel - 1); save(); render(); return; }
   if (b.id === "next") { S.sel = clamp(S.sel + 1); save(); render(); return; }
   if (b.id === "reset") { $("resetBox").innerHTML = '<span>Clear every check, note, food log and your mile time?</span><button class="danger" id="resetYes">Yes, clear it</button><button class="ghost" id="resetNo">Keep it</button>'; return; }
   if (b.id === "resetYes") { S.done = {}; S.notes = {}; S.food = {}; S.mile = null; save(); $("resetBox").innerHTML = '<button class="ghost" id="reset">Reset all progress</button>'; render(); return; }
   if (b.id === "resetNo") { $("resetBox").innerHTML = '<button class="ghost" id="reset">Reset all progress</button>'; return; }
 });
-document.addEventListener("change", e => { if (e.target.id === "mixChk") { S.mix = e.target.checked; saveLocal(); } });
 $("note").addEventListener("input", e => { const v = e.target.value; if (v) S.notes[S.sel] = v; else delete S.notes[S.sel]; save(); });
 document.addEventListener("keydown", e => {
   if (T || e.target.tagName === "TEXTAREA" || e.target.tagName === "INPUT") return;
