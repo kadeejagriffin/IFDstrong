@@ -419,7 +419,7 @@ function renderToday() {
   $("tasks").innerHTML = day.tasks.map(t => {
     const on = isDone(day.i, t.k);
     const extra = t.mile && S.mile ? ` Your time: ${mmss(S.mile)}.` : "";
-    const btn = t.iv || t.mile ? `<button class="go" data-timer="${t.mile ? "mile" : "iv"}">${t.mile ? "Start mile test" : "Start run timer"}</button>` : "";
+    const btn = t.iv || t.mile ? `<button class="go" data-timer="${t.mile ? "mile" : "iv"}">${t.mile ? "Start mile test" : "Start run timer"}</button>${t.mile ? "" : `<p style="margin-top:8px;font-size:14px">Works with your phone locked in your pocket. Volume up. 3 high beeps means run, 2 low beeps means walk.</p><label style="display:flex;gap:10px;align-items:center;margin-top:8px;font-size:14px;min-height:44px"><input type="checkbox" id="mixChk" ${S.mix ? "checked" : ""} style="width:22px;height:22px"> Try playing over my music (test it first)</label>`}` : "";
     return `<div class="task ${on?"on":""}"><button class="chk" data-k="${t.k}" aria-pressed="${on}" aria-label="Mark ${esc(t.t)} done">${CHECK}</button><div><h3>${esc(t.t)}</h3><p>${esc(t.x + extra)}</p>${btn}</div></div>`;
   }).join("");
   $("memo").innerHTML = day.note ? `<p class="memo">${esc(day.note)}</p>` : "";
@@ -829,20 +829,86 @@ function nextPhase(auto) {
   startPhase();
 }
 function finishTimer() {
+  stopAudio();
   S.done[T.day + "-run"] = true; save();
   clearInterval(T.h); T = null;
   $("tm").hidden = true; beep(3); render();
 }
+/* Pocket mode: the whole interval workout is rendered as one audio track.
+   Audio keeps playing with the screen locked, so the beeps still reach you. */
+function buildTrack(phases) {
+  const SR = 8000, total = phases.reduce((a, p) => a + p.s, 0) + 2;
+  const n = Math.ceil(total * SR), data = new Uint8Array(44 + n);
+  data.fill(128, 44);
+  const tone = (at, dur, hz) => {
+    const s0 = Math.floor(at * SR), len = Math.floor(dur * SR);
+    for (let i = 0; i < len && s0 + i < n; i++) {
+      const env = Math.min(1, i / 80, (len - i) / 80);
+      data[44 + s0 + i] = 128 + Math.round(120 * env * Math.sin(2 * Math.PI * hz * i / SR));
+    }
+  };
+  let t = 0;
+  phases.forEach((p, k) => {
+    // cue at the start of each phase: 3 high beeps = run, 2 low beeps = walk
+    if (p.run) for (let j = 0; j < 3; j++) tone(t + j * 0.28, 0.2, 1320);
+    else for (let j = 0; j < 2; j++) tone(t + j * 0.4, 0.3, 700);
+    // 3-2-1 ticks before the next phase
+    if (p.s >= 20) for (let j = 3; j >= 1; j--) tone(t + p.s - j, 0.08, 1000);
+    t += p.s;
+  });
+  tone(t, 1.2, 1320);
+  const v = new DataView(data.buffer), w = (o, str) => { for (let i = 0; i < str.length; i++) data[o + i] = str.charCodeAt(i); };
+  w(0, "RIFF"); v.setUint32(4, 36 + n, true); w(8, "WAVE"); w(12, "fmt ");
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, SR, true); v.setUint32(28, SR, true); v.setUint16(32, 1, true); v.setUint16(34, 8, true);
+  w(36, "data"); v.setUint32(40, n, true);
+  return URL.createObjectURL(new Blob([data], {type: "audio/wav"}));
+}
+function buzz(pattern) { try { navigator.vibrate && navigator.vibrate(pattern); } catch (e) {} }
 function openTimer(mile) {
-  try { actx = actx || new (window.AudioContext || window.webkitAudioContext)(); actx.resume(); } catch(e) {}
   const day = days[S.sel];
+  if (!mile) {
+    const p = phasesFor(day, false), starts = [];
+    let acc = 0; for (const ph of p) { starts.push(acc); acc += ph.s; }
+    try { if (navigator.audioSession) navigator.audioSession.type = S.mix ? "ambient" : "playback"; } catch (e) {}
+    const url = buildTrack(p), audio = new Audio(url);
+    audio.preload = "auto";
+    T = {p, starts, k: -1, day: day.i, mile: false, audio, url, up: false, left: p[0].s, el: 0};
+    audio.addEventListener("ended", () => { if (T && T.audio === audio) finishTimer(); });
+    const pr = audio.play(); if (pr && pr.catch) pr.catch(() => { $("tmNext").textContent = "Tap Resume to start the sound."; T.paused = true; $("tmPause").textContent = "Resume"; });
+    try { if (navigator.mediaSession) { navigator.mediaSession.metadata = new MediaMetadata({title: "IFD Strong interval run", artist: "Pocket mode"}); navigator.mediaSession.setActionHandler("pause", () => $("tmPause").click()); navigator.mediaSession.setActionHandler("play", () => $("tmPause").click()); } } catch (e) {}
+    $("tm").hidden = false; $("tmPause").textContent = "Pause"; $("tmSkip").textContent = "Skip";
+    T.h = setInterval(tickAudio, 250); tickAudio();
+    return;
+  }
+  try { actx = actx || new (window.AudioContext || window.webkitAudioContext)(); actx.resume(); } catch(e) {}
   T = {p: phasesFor(day, mile), k:0, day: day.i, mile};
   $("tm").hidden = false; startPhase(); beep(1);
   T.h = setInterval(tick, 250);
 }
-$("tmPause").onclick = () => { if (!T) return; T.paused = !T.paused; T.mark = Date.now(); $("tmPause").textContent = T.paused ? "Resume" : "Pause"; };
-$("tmSkip").onclick = () => { if (T) nextPhase(false); };
-$("tmStop").onclick = () => { if (!T) return; if (T.up) { S.mile = Math.round(T.el); save(); } clearInterval(T.h); T = null; $("tm").hidden = true; render(); };
+function tickAudio() {
+  if (!T || !T.audio) return;
+  const t = T.audio.currentTime;
+  let k = 0; while (k + 1 < T.p.length && T.starts[k + 1] <= t) k++;
+  if (k !== T.k) { T.k = k; buzz(T.p[k].run ? [200, 100, 200, 100, 200] : [400, 150, 400]); }
+  T.left = T.starts[k] + T.p[k].s - t;
+  paintTimer();
+}
+$("tmPause").onclick = () => {
+  if (!T) return;
+  if (T.audio) {
+    if (T.audio.paused) { T.audio.play(); T.paused = false; } else { T.audio.pause(); T.paused = true; }
+    $("tmPause").textContent = T.paused ? "Resume" : "Pause"; return;
+  }
+  T.paused = !T.paused; T.mark = Date.now(); $("tmPause").textContent = T.paused ? "Resume" : "Pause";
+};
+$("tmSkip").onclick = () => {
+  if (!T) return;
+  if (T.audio) { const k = T.k + 1; if (k >= T.p.length) { finishTimer(); return; } T.audio.currentTime = T.starts[k]; tickAudio(); return; }
+  nextPhase(false);
+};
+function stopAudio() { if (T && T.audio) { T.audio.pause(); URL.revokeObjectURL(T.url); } }
+$("tmStop").onclick = () => { if (!T) return; if (T.up) { S.mile = Math.round(T.el); save(); } stopAudio(); clearInterval(T.h); T = null; $("tm").hidden = true; render(); };
 
 /* events */
 document.addEventListener("click", e => {
@@ -876,6 +942,7 @@ document.addEventListener("click", e => {
   if (b.id === "resetYes") { S.done = {}; S.notes = {}; S.food = {}; S.mile = null; save(); $("resetBox").innerHTML = '<button class="ghost" id="reset">Reset all progress</button>'; render(); return; }
   if (b.id === "resetNo") { $("resetBox").innerHTML = '<button class="ghost" id="reset">Reset all progress</button>'; return; }
 });
+document.addEventListener("change", e => { if (e.target.id === "mixChk") { S.mix = e.target.checked; saveLocal(); } });
 $("note").addEventListener("input", e => { const v = e.target.value; if (v) S.notes[S.sel] = v; else delete S.notes[S.sel]; save(); });
 document.addEventListener("keydown", e => {
   if (T || e.target.tagName === "TEXTAREA" || e.target.tagName === "INPUT") return;
