@@ -254,6 +254,7 @@ details.gl>summary span{font-family:Barlow,sans-serif;font-weight:500;font-size:
     <p class="sub">Each square is a day. Half yellow means started, full yellow means done.</p>
     <div class="board" id="board"></div>
     <div class="stats" id="stats"></div>
+    <div class="meal" id="syncBox" style="margin-top:16px"></div>
     <div class="reset" id="resetBox"><button class="ghost" id="reset">Reset all progress</button></div>
   </section>
 </main>
@@ -333,7 +334,45 @@ let S = {done:{}, notes:{}, food:{}, groc:{}, mw:null, mile:null, tab:"today", s
 try { const raw = localStorage.getItem(KEY); if (raw) S = Object.assign(S, JSON.parse(raw)); } catch(e) {}
 if (window.claude?.hot?.data) S = Object.assign(S, window.claude.hot.data);
 window.claude?.hot?.snapshot?.(() => S);
-const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch(e) {} };
+const saveLocal = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch(e) {} };
+const save = () => { const p = JSON.stringify(payload()); if (p !== lastP) { lastP = p; S.ts = Date.now(); schedulePush(); } saveLocal(); };
+/* sync */
+const SYNC_ON = !window.claude?.use;
+const LOCAL_ONLY = ["tab","sel","swap","glOpen","ppOpen","mw","mcat","syncCode","syncAt","syncMsg"];
+let syncT = null, syncBusy = false, lastP = null;
+function payload() { const d = {}; for (const k in S) if (!LOCAL_ONLY.includes(k) && k !== "ts") d[k] = S[k]; return d; }
+lastP = JSON.stringify(payload());
+function adopt(remote) {
+  const keep = {}; for (const k of LOCAL_ONLY) keep[k] = S[k];
+  S = Object.assign({done:{}, notes:{}, food:{}, groc:{}, picks:{}, mile:null}, remote.data || {}, keep);
+  S.ts = remote.ts || 0; lastP = JSON.stringify(payload()); saveLocal();
+}
+function schedulePush() { if (!SYNC_ON || !S.syncCode) return; clearTimeout(syncT); syncT = setTimeout(push, 1500); }
+async function push() {
+  if (!S.syncCode) return;
+  try {
+    const r = await fetch("/api/sync", {method:"POST", headers:{"content-type":"application/json"}, body: JSON.stringify({code: S.syncCode, ts: S.ts || 0, data: payload()})});
+    const j = await r.json().catch(() => ({}));
+    if (r.status === 409) { adopt(j); S.syncMsg = "Pulled newer data from your other device."; }
+    else if (!r.ok) S.syncMsg = j.error || "Sync failed.";
+    else S.syncMsg = "";
+    S.syncAt = Date.now(); saveLocal(); render();
+  } catch (e) { S.syncMsg = "Offline. Will sync when you're back online."; saveLocal(); }
+}
+async function pull(initial) {
+  if (!SYNC_ON || !S.syncCode || syncBusy) return;
+  syncBusy = true;
+  try {
+    const r = await fetch("/api/sync?code=" + encodeURIComponent(S.syncCode));
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) S.syncMsg = j.error || "Sync failed.";
+    else if (j.data && (initial || (j.ts || 0) > (S.ts || 0))) { adopt(j); S.syncMsg = initial ? "Synced from your other device." : ""; }
+    else if (!j.data || (j.ts || 0) < (S.ts || 0)) { syncBusy = false; await push(); return; }
+    else S.syncMsg = "";
+    S.syncAt = Date.now(); saveLocal(); render();
+  } catch (e) { S.syncMsg = "Offline. Will sync when you're back online."; }
+  syncBusy = false;
+}
 
 const t0 = new Date(); t0.setHours(0,0,0,0);
 const todayIdx = Math.round((t0 - START) / 864e5);
@@ -424,13 +463,23 @@ function renderProg() {
   $("stats").innerHTML = st.map(s => `<div class="stat"><div class="big">${s[0]}</div><p>${s[1]}</p></div>`).join("");
 }
 
+function renderSync() {
+  const b = $("syncBox"); if (!b) return;
+  if (!SYNC_ON) { b.innerHTML = `<span class="when">Sync across devices</span><p>Sync works on your Vercel site, not inside Claude.</p>`; return; }
+  if (!S.syncCode) {
+    b.innerHTML = `<span class="when">Sync across devices</span><h3>Keep your phone and computer matched</h3><p>Make up a sync code, at least 8 characters, that only you would know. Turn it on here first, then enter the same code on your other device.</p><div class="fin" style="margin-top:10px"><input id="syncIn" autocomplete="off" placeholder="Your sync code"><button class="go" id="syncOn" type="button">Turn on sync</button></div><p class="aim" id="syncErr">${esc(S.syncMsg || "")}</p>`;
+    return;
+  }
+  const at = S.syncAt ? new Date(S.syncAt).toLocaleTimeString("en-US", {hour:"numeric", minute:"2-digit"}) : "not yet";
+  b.innerHTML = `<span class="when">Sync is on</span><h3>Last synced ${esc(at)}</h3><p>${esc(S.syncMsg || "Changes save to your other devices automatically.")}</p><div class="picks"><button class="pk" id="syncNow">Sync now</button><button class="lg" id="syncOff">Turn off on this device</button></div>`;
+}
 function render() {
   renderHeader();
   for (const v of ["today","plan","meals","prog"]) $("v-" + v).hidden = S.tab !== v;
   document.querySelectorAll(".tabs button").forEach(b => b.classList.toggle("on", b.dataset.tab === S.tab));
   if (S.tab === "today") renderToday();
   if (S.tab === "plan") renderPlan();
-  if (S.tab === "prog") renderProg();
+  if (S.tab === "prog") { renderProg(); renderSync(); }
   if (S.tab === "meals") renderMeals();
 }
 
@@ -785,6 +834,9 @@ document.addEventListener("click", e => {
   if (b.dataset.day) { S.sel = +b.dataset.day; save(); render(); return; }
   if (b.dataset.open) { S.sel = +b.dataset.open; S.tab = "today"; save(); render(); window.scrollTo(0,0); return; }
   if (b.dataset.k) { const key = S.sel + "-" + b.dataset.k; if (S.done[key]) delete S.done[key]; else S.done[key] = true; save(); render(); return; }
+  if (b.id === "syncOn") { const c = $("syncIn").value.trim(); if (c.length < 8) { $("syncErr").textContent = "Use at least 8 characters."; return; } S.syncCode = c; S.syncMsg = "Connecting..."; saveLocal(); renderSync(); pull(true); return; }
+  if (b.id === "syncNow") { pull(false); return; }
+  if (b.id === "syncOff") { S.syncCode = null; S.syncAt = null; S.syncMsg = ""; saveLocal(); renderSync(); return; }
   if (b.dataset.mw) { S.mw = +b.dataset.mw; S.swap = null; save(); renderMeals(); return; }
   if (b.dataset.swap !== undefined) { const was = S.swap; S.swap = b.dataset.swap || null; renderMeals(); const el = S.swap ? $("slot-" + S.swap) : (was ? $("slot-" + was) : null); if (el) el.scrollIntoView({block: "start", behavior: "smooth"}); return; }
   if (b.dataset.unsn) { const pk = picksFor(planWeek()), i = pk.sn.indexOf(b.dataset.unsn); if (i >= 0) pk.sn.splice(i, 1); save(); renderMeals(); return; }
@@ -815,6 +867,8 @@ document.addEventListener("keydown", e => {
 });
 
 render();
+if (SYNC_ON && S.syncCode) pull(true);
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") pull(false); });
 }
 </script>
 </body>
