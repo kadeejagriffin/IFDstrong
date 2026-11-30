@@ -479,8 +479,9 @@ async function estimate(text) {
     return out.items || out;
   }
   const r = await fetch("/api/estimate", {method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify({text})});
-  if (!r.ok) throw new Error("api");
-  return (await r.json()).items;
+  let j = null; try { j = await r.json(); } catch (e) {}
+  if (!r.ok) { const er = new Error("api"); er.detail = r.status === 404 ? "404: the api/estimate.js file isn't deployed." : (j && (j.detail || j.error)) || ("Error " + r.status); throw er; }
+  return j.items;
 }
 $("foodForm").addEventListener("submit", async e => {
   e.preventDefault();
@@ -493,7 +494,7 @@ $("foodForm").addEventListener("submit", async e => {
     $("aiMsg").textContent = "Here's the estimate. Change anything that looks off, then add it.";
     renderDraft();
   } catch (err) {
-    $("aiMsg").textContent = err && err.code === "rate_limited" ? "Too many estimates in a row. Wait a minute and try again." : "Couldn't get an estimate right now. You can add it with your own numbers below.";
+    $("aiMsg").textContent = err && err.code === "rate_limited" ? "Too many estimates in a row. Wait a minute and try again." : ("Couldn't get an estimate. " + (err && err.detail ? err.detail + " " : "") + "You can add it with your own numbers below.");
   }
   $("foodGo").disabled = false;
 });
