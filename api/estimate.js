@@ -27,6 +27,22 @@ const TOOL = {
   }
 };
 
+// Shared answer cache, so every device gets the same numbers for the same description.
+// Uses the Upstash Redis database from Vercel Storage if one is connected.
+const crypto = require("crypto");
+const RURL = process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL;
+const RTOKEN = process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN;
+async function redis(cmd) {
+  if (!RURL || !RTOKEN) return null;
+  try {
+    const r = await fetch(RURL, { method: "POST", headers: { Authorization: "Bearer " + RTOKEN, "content-type": "application/json" }, body: JSON.stringify(cmd) });
+    const j = await r.json();
+    return j.result;
+  } catch (e) { return null; }
+}
+const norm = (t) => t.toLowerCase().replace(/[^a-z0-9./ ]+/g, " ").replace(/\s+/g, " ").trim();
+const cacheKey = (t) => "est2:" + crypto.createHash("sha256").update(norm(t)).digest("hex");
+
 async function withTimeout(url, opts, ms) {
   const ctl = new AbortController();
   const t = setTimeout(() => ctl.abort(), ms);
@@ -66,6 +82,9 @@ module.exports = async function handler(req, res) {
   const text = String((body && body.text) || "").trim().slice(0, 500);
   if (!text) return res.status(400).json({ error: "No food description" });
 
+  const cached = await redis(["GET", cacheKey(text)]);
+  if (cached) { try { return res.status(200).json({ items: JSON.parse(cached), cached: true }); } catch (e) {} }
+
   try {
     const r = await fetch("https://api.anthropic.com/v1/messages", {
       method: "POST",
@@ -102,6 +121,7 @@ module.exports = async function handler(req, res) {
       if (u) return { n: ai.n, c: u.c, p: u.p, src: "usda", m: String(u.m || "").slice(0, 80) };
       return Object.assign(ai, { src: "ai" });
     }));
+    await redis(["SET", cacheKey(text), JSON.stringify(items)]);
     return res.status(200).json({ items });
   } catch (e) {
     return res.status(500).json({ error: "Server error: " + e.message });
