@@ -521,10 +521,18 @@ const PROMPT = t => `Estimate the nutrition of this food someone ate. Descriptio
 Split it into separate foods. Use typical US portions when no amount is given. Round calories to the nearest 5 and protein to whole grams.
 Answer with JSON only, no other text: {"items":[{"n":"short name with amount","c":calories,"p":protein_grams}]}`;
 async function estimate(text) {
+  const ck = text.toLowerCase().replace(/\s+/g, " ").trim();
+  S.est = S.est || {};
+  if (S.est[ck]) return S.est[ck].map(f => Object.assign({}, f));
+  const out = await estimateFresh(text);
+  if (Array.isArray(out) && out.length) { S.est[ck] = out.map(f => ({n: String(f.n || "Food"), c: num(f.c), p: num(f.p)})); const keys = Object.keys(S.est); if (keys.length > 150) delete S.est[keys[0]]; save(); }
+  return out;
+}
+async function estimateFresh(text) {
   if (aiMode === "sample") {
     if (!ai) ai = await window.claude.use("sample");
     if (!ai) throw new Error("off");
-    const out = await ai.json(PROMPT(text), {modelTier: "quick"});
+    const out = await ai.json(PROMPT(text), {modelTier: "quick", cache: true});
     return out.items || out;
   }
   const r = await fetch("/api/estimate", {method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify({text})});
@@ -847,7 +855,7 @@ document.addEventListener("click", e => {
   if (b.dataset.logm) { const m = MB[b.dataset.logm]; addFood([{n: m.n, c: m.c, p: m.p}]); toast(`Logged to ${fmtDate(days[S.sel].date)}`); return; }
   if (b.dataset.g) { const pw = planWeek(), g = S.groc[pw] || {}; if (g[b.dataset.g]) delete g[b.dataset.g]; else g[b.dataset.g] = 1; S.groc[pw] = g; save(); renderMeals(); return; }
   if (b.dataset.gclear) { delete S.groc[planWeek()]; save(); renderMeals(); return; }
-  if (b.id === "draftAdd") { addFood(draft); draft = null; renderDraft(); $("foodIn").value = ""; $("aiMsg").textContent = "Added."; return; }
+  if (b.id === "draftAdd") { const ck = $("foodIn").value.toLowerCase().replace(/\s+/g, " ").trim(); if (ck && S.est) S.est[ck] = draft.map(f => ({n: f.n, c: num(f.c), p: num(f.p)})); addFood(draft); draft = null; renderDraft(); $("foodIn").value = ""; $("aiMsg").textContent = "Added."; return; }
   if (b.id === "draftNo") { draft = null; renderDraft(); return; }
   if (b.id === "mAdd") { const n = $("mN").value.trim(); if (!n) return; addFood([{n, c: $("mC").value, p: $("mP").value}]); $("mN").value = $("mC").value = $("mP").value = ""; return; }
   if (b.dataset.del) { const l = todayFood().slice(); l.splice(+b.dataset.del, 1); if (l.length) S.food[S.sel] = l; else delete S.food[S.sel]; save(); renderFood(); return; }
