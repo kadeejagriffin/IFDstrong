@@ -1,9 +1,10 @@
-// Vercel serverless function: POST /api/estimate  { "text": "2 eggs and toast" }
-// Needs ANTHROPIC_API_KEY set in Vercel > Project > Settings > Environment Variables.
+// Vercel serverless function: POST /api/estimate  { "text": "2 oz grilled chicken and 1 cup rice" }
+// Claude splits the description into foods and grams, then USDA FoodData Central supplies the real numbers.
+// Needs ANTHROPIC_API_KEY and USDA_API_KEY in Vercel > Project > Settings > Environment Variables.
 
 const TOOL = {
   name: "log_food",
-  description: "Log the estimated nutrition for each food in the description.",
+  description: "Split what the person ate into separate foods with amounts.",
   input_schema: {
     type: "object",
     properties: {
@@ -12,11 +13,13 @@ const TOOL = {
         items: {
           type: "object",
           properties: {
-            n: { type: "string", description: "Short food name with amount, e.g. '2 oz chicken strips'" },
-            c: { type: "number", description: "Calories, rounded to nearest 5" },
-            p: { type: "number", description: "Protein in grams, whole number" }
+            n: { type: "string", description: "Short display name with amount, e.g. '2 oz grilled chicken strips'" },
+            q: { type: "string", description: "Short generic USDA search phrase for the food as eaten, e.g. 'chicken breast grilled', 'rice brown cooked', 'chicken tenders breaded fried', 'banana raw'" },
+            g: { type: "number", description: "Amount eaten in grams" },
+            c: { type: "number", description: "Your own calorie estimate, rounded to nearest 5" },
+            p: { type: "number", description: "Your own protein estimate in grams" }
           },
-          required: ["n", "c", "p"]
+          required: ["n", "q", "g", "c", "p"]
         }
       }
     },
@@ -24,8 +27,38 @@ const TOOL = {
   }
 };
 
+async function withTimeout(url, opts, ms) {
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), ms);
+  try { return await fetch(url, Object.assign({}, opts, { signal: ctl.signal })); } finally { clearTimeout(t); }
+}
+
+async function usdaLookup(item) {
+  const key = process.env.USDA_API_KEY || "DEMO_KEY";
+  try {
+    const r = await withTimeout("https://api.nal.usda.gov/fdc/v1/foods/search?api_key=" + encodeURIComponent(key), {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ query: item.q, dataType: ["Survey (FNDDS)", "Foundation", "SR Legacy"], pageSize: 3 })
+    }, 6000);
+    if (!r.ok) return null;
+    const j = await r.json();
+    for (const f of j.foods || []) {
+      const nut = f.foodNutrients || [];
+      const kcal = nut.find((x) => (x.unitName || "").toUpperCase() === "KCAL" && /energy/i.test(x.nutrientName || ""));
+      const prot = nut.find((x) => x.nutrientNumber === "203" || /^protein$/i.test(x.nutrientName || ""));
+      if (!kcal || !prot) continue;
+      const g = Math.max(0, +item.g || 0);
+      const c = Math.round((kcal.value * g / 100) / 5) * 5;
+      const p = Math.round(prot.value * g / 100);
+      return { c, p, m: f.description };
+    }
+  } catch (e) {}
+  return null;
+}
+
 module.exports = async function handler(req, res) {
-  if (req.method !== "POST") return res.status(200).json({ ok: true, keySet: !!process.env.ANTHROPIC_API_KEY });
+  if (req.method !== "POST") return res.status(200).json({ ok: true, keySet: !!process.env.ANTHROPIC_API_KEY, usdaKeySet: !!process.env.USDA_API_KEY });
   if (!process.env.ANTHROPIC_API_KEY) return res.status(500).json({ error: "ANTHROPIC_API_KEY is missing in Vercel. Add it, then redeploy." });
 
   let body = req.body;
@@ -43,13 +76,12 @@ module.exports = async function handler(req, res) {
       },
       body: JSON.stringify({
         model: "claude-haiku-5-5",
-        max_tokens: 600,
-        temperature: 0,
+        max_tokens: 800,
         tools: [TOOL],
         tool_choice: { type: "tool", name: "log_food" },
         messages: [{
           role: "user",
-          content: `Estimate the nutrition of what I ate: "${text}". Split it into separate foods. Use typical US portions when no amount is given.`
+          content: `Here's what I ate: "${text}". Split it into separate foods. Use typical US portions when no amount is given, and convert every amount to grams of the food as eaten.`
         }],
       }),
     });
@@ -58,19 +90,17 @@ module.exports = async function handler(req, res) {
       const msg = (data.error && data.error.message) || "Anthropic error " + r.status;
       return res.status(502).json({ error: "Anthropic said: " + msg });
     }
-    const blocks = data.content || [];
-    const tool = blocks.find((b) => b.type === "tool_use");
-    let items = tool && tool.input && tool.input.items;
-    if (!items) {
-      const raw = blocks.filter((b) => b.type === "text").map((b) => b.text).join("");
-      const match = raw.match(/\{[\s\S]*\}/);
-      if (match) { try { items = JSON.parse(match[0]).items; } catch (e) {} }
-      if (!items) return res.status(502).json({ error: "Unexpected answer: " + raw.slice(0, 120) });
-    }
-    items = items.slice(0, 12).map((f) => ({
-      n: String(f.n || "Food").slice(0, 80),
-      c: Math.max(0, Math.round(+f.c || 0)),
-      p: Math.max(0, Math.round(+f.p || 0)),
+    const tool = (data.content || []).find((b) => b.type === "tool_use");
+    const raw = (tool && tool.input && tool.input.items) || [];
+    if (!raw.length) return res.status(502).json({ error: "Couldn't split that into foods. Try describing it differently." });
+
+    const items = await Promise.all(raw.slice(0, 12).map(async (f) => {
+      const ai = { n: String(f.n || "Food").slice(0, 80), c: Math.max(0, Math.round(+f.c || 0)), p: Math.max(0, Math.round(+f.p || 0)) };
+      const u = await usdaLookup(f);
+      // If USDA's match is wildly off from a sane estimate, it probably matched the wrong food. Keep the AI number.
+      if (u && ai.c > 0 && (u.c / ai.c > 2.5 || u.c / ai.c < 0.4)) return Object.assign(ai, { src: "ai" });
+      if (u) return { n: ai.n, c: u.c, p: u.p, src: "usda", m: String(u.m || "").slice(0, 80) };
+      return Object.assign(ai, { src: "ai" });
     }));
     return res.status(200).json({ items });
   } catch (e) {
