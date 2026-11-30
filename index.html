@@ -71,6 +71,8 @@ main{padding-top:20px}
 .aim{margin:8px 0 0;color:var(--mute);font-size:15px}
 .dr{border:1.5px dashed var(--line);border-radius:12px;padding:10px;margin-top:10px}
 .dr .it{display:grid;grid-template-columns:minmax(0,1fr) 84px 72px;gap:8px;align-items:center;margin-bottom:6px}
+.src{margin:-2px 0 10px;font-size:13px;color:var(--mute)}
+.src.usda{color:light-dark(#1f7a3a,#7fd69b);font-weight:600}
 .dr input{width:100%;font:16px Barlow,sans-serif;color:var(--ink);background:var(--bg);border:1.5px solid var(--line);border-radius:10px;padding:8px;min-height:44px}
 .dr .hd2{display:grid;grid-template-columns:minmax(0,1fr) 84px 72px;gap:8px;font-size:13px;color:var(--mute)}
 .chips{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
@@ -377,7 +379,7 @@ async function pull(initial) {
 const t0 = new Date(); t0.setHours(0,0,0,0);
 const todayIdx = Math.round((t0 - START) / 864e5);
 const clamp = n => Math.max(0, Math.min(LAST, n));
-S.food = S.food || {}; S.groc = S.groc || {}; delete S.fuel;
+S.food = S.food || {}; if (!S.estV) { S.est = {}; S.estV = 2; } S.groc = S.groc || {}; delete S.fuel;
 if (S.sel === null || S.sel === undefined) S.sel = clamp(todayIdx);
 
 const $ = id => document.getElementById(id);
@@ -514,7 +516,7 @@ function addFood(items) {
 function renderDraft() {
   if (!draft) { $("draft").innerHTML = ""; return; }
   $("draft").innerHTML = `<div class="dr"><div class="hd2"><span>Food</span><span>Cal</span><span>Protein g</span></div>` +
-    draft.map((f, j) => `<div class="it"><input data-dn="${j}" value="${esc(f.n)}" aria-label="Food"><input data-dc="${j}" type="number" inputmode="numeric" value="${f.c}" aria-label="Calories"><input data-dp="${j}" type="number" inputmode="numeric" value="${f.p}" aria-label="Protein"></div>`).join("") +
+    draft.map((f, j) => `<div class="it"><input data-dn="${j}" value="${esc(f.n)}" aria-label="Food"><input data-dc="${j}" type="number" inputmode="numeric" value="${f.c}" aria-label="Calories"><input data-dp="${j}" type="number" inputmode="numeric" value="${f.p}" aria-label="Protein"></div><p class="src ${f.src === "usda" ? "usda" : ""}">${f.src === "usda" ? "USDA: " + esc(f.m) : f.src === "you" ? "Your numbers" : "AI estimate"}</p>`).join("") +
     `<div class="fin"><button class="go" id="draftAdd" type="button">Add to today</button><button class="ghost" id="draftNo" type="button">Cancel</button></div></div>`;
 }
 const PROMPT = t => `Estimate the nutrition of this food someone ate. Description: """${t}"""
@@ -525,7 +527,7 @@ async function estimate(text) {
   S.est = S.est || {};
   if (S.est[ck]) return S.est[ck].map(f => Object.assign({}, f));
   const out = await estimateFresh(text);
-  if (Array.isArray(out) && out.length) { S.est[ck] = out.map(f => ({n: String(f.n || "Food"), c: num(f.c), p: num(f.p)})); const keys = Object.keys(S.est); if (keys.length > 150) delete S.est[keys[0]]; save(); }
+  if (Array.isArray(out) && out.length) { S.est[ck] = out.map(f => ({n: String(f.n || "Food"), c: num(f.c), p: num(f.p), src: f.src || "ai", m: f.m || ""})); const keys = Object.keys(S.est); if (keys.length > 150) delete S.est[keys[0]]; save(); }
   return out;
 }
 async function estimateFresh(text) {
@@ -547,8 +549,8 @@ $("foodForm").addEventListener("submit", async e => {
   try {
     const items = await estimate(text.slice(0, 500));
     if (!Array.isArray(items) || !items.length) throw new Error("empty");
-    draft = items.map(f => ({n: String(f.n || "Food"), c: num(f.c), p: num(f.p)}));
-    $("aiMsg").textContent = "Here's the estimate. Change anything that looks off, then add it.";
+    draft = items.map(f => ({n: String(f.n || "Food"), c: num(f.c), p: num(f.p), src: f.src || "ai", m: f.m || ""}));
+    $("aiMsg").textContent = draft.some(f => f.src === "usda") ? "Numbers marked USDA come from the official database. Fix anything that looks off, then add it." : "Here's the estimate. Change anything that looks off, then add it.";
     renderDraft();
   } catch (err) {
     $("aiMsg").textContent = err && err.code === "rate_limited" ? "Too many estimates in a row. Wait a minute and try again." : ("Couldn't get an estimate. " + (err && err.detail ? err.detail + " " : "") + "You can add it with your own numbers below.");
@@ -558,8 +560,8 @@ $("foodForm").addEventListener("submit", async e => {
 document.addEventListener("input", e => {
   const t = e.target, d = t.dataset; if (!draft) return;
   if (d.dn !== undefined) draft[+d.dn].n = t.value;
-  if (d.dc !== undefined) draft[+d.dc].c = num(t.value);
-  if (d.dp !== undefined) draft[+d.dp].p = num(t.value);
+  if (d.dc !== undefined) { draft[+d.dc].c = num(t.value); draft[+d.dc].src = "you"; }
+  if (d.dp !== undefined) { draft[+d.dp].p = num(t.value); draft[+d.dp].src = "you"; }
 });
 
 /* meals */
@@ -855,7 +857,7 @@ document.addEventListener("click", e => {
   if (b.dataset.logm) { const m = MB[b.dataset.logm]; addFood([{n: m.n, c: m.c, p: m.p}]); toast(`Logged to ${fmtDate(days[S.sel].date)}`); return; }
   if (b.dataset.g) { const pw = planWeek(), g = S.groc[pw] || {}; if (g[b.dataset.g]) delete g[b.dataset.g]; else g[b.dataset.g] = 1; S.groc[pw] = g; save(); renderMeals(); return; }
   if (b.dataset.gclear) { delete S.groc[planWeek()]; save(); renderMeals(); return; }
-  if (b.id === "draftAdd") { const ck = $("foodIn").value.toLowerCase().replace(/\s+/g, " ").trim(); if (ck && S.est) S.est[ck] = draft.map(f => ({n: f.n, c: num(f.c), p: num(f.p)})); addFood(draft); draft = null; renderDraft(); $("foodIn").value = ""; $("aiMsg").textContent = "Added."; return; }
+  if (b.id === "draftAdd") { const ck = $("foodIn").value.toLowerCase().replace(/\s+/g, " ").trim(); if (ck && S.est) S.est[ck] = draft.map(f => ({n: f.n, c: num(f.c), p: num(f.p), src: f.src, m: f.m})); addFood(draft); draft = null; renderDraft(); $("foodIn").value = ""; $("aiMsg").textContent = "Added."; return; }
   if (b.id === "draftNo") { draft = null; renderDraft(); return; }
   if (b.id === "mAdd") { const n = $("mN").value.trim(); if (!n) return; addFood([{n, c: $("mC").value, p: $("mP").value}]); $("mN").value = $("mC").value = $("mP").value = ""; return; }
   if (b.dataset.del) { const l = todayFood().slice(); l.splice(+b.dataset.del, 1); if (l.length) S.food[S.sel] = l; else delete S.food[S.sel]; save(); renderFood(); return; }
