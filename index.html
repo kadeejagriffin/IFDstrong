@@ -327,6 +327,21 @@ const NOTES = {
 const mins = x => x + " min";
 const ivText = iv => `Run ${mins(iv[0])}, walk ${mins(iv[1])}, ${iv[2]} rounds. About ${Math.round(10 + iv[2]*(iv[0]+iv[1]))} min with warm up and cool down.`;
 const NDAYS = 35, LAST = NDAYS - 1;
+const PUSH_HOW = "Hands just wider than your shoulders. Body in one straight line from head to heels, abs and glutes tight. Elbows angled back about 45 degrees, not flared out. Lower until your chest is about a fist from the surface, then press back up. Stop each set 1 or 2 reps before your form breaks. If CrossFit had a lot of pushing that day, do 3 sets instead.";
+const PUSH_PLAN = [
+  {t:"Incline push-ups", x:"Hands on a kitchen counter. 4 sets of 8, rest 60 sec."},
+  {t:"Incline push-ups", x:"Hands on a couch, bench or sturdy chair. 5 sets of 8, rest 60 sec."},
+  {t:"Knee push-ups", x:"5 sets of 8, rest 60 sec. Keep a straight line from knees to head."},
+  {t:"Push-up negatives", x:"5 sets of 5: start at the top, lower for 3 slow seconds, drop to your knees to push back up. Then 2 sets of 8 knee push-ups."},
+  {t:"Full push-ups", x:"5 sets of 3 to 5 full push-ups. Finish each set on your knees until you reach 8 total."}
+];
+function pushFor(i, w, d) {
+  if (i === 1) return {k:"push", t:"Push-up test", x:"As many full push-ups as you can with good form, no rest. Log your number below. This is your starting point.", how: PUSH_HOW, test:"base"};
+  if (i === 31) return {k:"push", t:"Push-up retest", x:"Same test as day 2. As many full push-ups as you can with good form. Log it and see how far you came.", how: PUSH_HOW, test:"final"};
+  const onDay = w === 0 ? (d === 2 || d === 4) : (d === 0 || d === 2 || d === 4);
+  if (!onDay) return null;
+  return Object.assign({k:"push", how: PUSH_HOW}, PUSH_PLAN[w]);
+}
 
 const days = Array.from({length:NDAYS}, (_, i) => {
   const w = Math.floor(i/7), d = i%7, date = new Date(2026, 10, 30+i), tasks = [];
@@ -341,6 +356,7 @@ const days = Array.from({length:NDAYS}, (_, i) => {
     if (w===4 && d===5) tasks.push({k:"run", t:"Mile test", x:"5 min walk, then run 1 mile without stopping. The timer counts up so you get your time.", mile:true});
     tasks.push({k:"mob", t: d===6 ? "Rest day" : d===1||d===5 ? "Pilates" : "Hip work", x: MOB[d]});
   }
+  const pu = pushFor(i, w, d); if (pu) tasks.push(pu);
   if (i >= 1) tasks.push({k:"dry", t:"No alcohol", x: i === 1 ? "Day one. Check it off tonight." : "Check it off tonight."});
   return {i, w, d, date, tasks, note: NOTES[i] || ""};
 });
@@ -427,7 +443,7 @@ function renderToday() {
     const on = isDone(day.i, t.k);
     const extra = t.mile && S.mile ? ` Your time: ${mmss(S.mile)}.` : "";
     const btn = t.mile ? `<button class="go" data-timer="mile">Start mile test</button>` : t.iv ? `<div class="picks"><button class="go" style="margin-top:0" data-timer="screen">Timer, keeps my music</button><button class="lg" data-timer="pocket">Pocket timer</button></div><p style="margin-top:8px;font-size:14px"><b>Keeps my music:</b> screen stays on, beeps play over your music or podcast. <b>Pocket timer:</b> works with the phone locked, but pauses your music. 3 high beeps means run, 2 low beeps means walk.</p>` : "";
-    return `<div class="task ${on?"on":""}"><button class="chk" data-k="${t.k}" aria-pressed="${on}" aria-label="Mark ${esc(t.t)} done">${CHECK}</button><div><h3>${esc(t.t)}</h3><p>${esc(t.x + extra)}</p>${btn}</div></div>`;
+    return `<div class="task ${on?"on":""}"><button class="chk" data-k="${t.k}" aria-pressed="${on}" aria-label="Mark ${esc(t.t)} done">${CHECK}</button><div><h3>${esc(t.t)}</h3><p>${esc(t.x + extra)}</p>${t.test ? `<div class="fin" style="margin-top:10px"><input id="pushIn" data-test="${t.test}" type="number" inputmode="numeric" min="0" placeholder="Reps" value="${S.push && S.push[t.test] != null ? S.push[t.test] : ""}" style="flex:0 1 120px"><span style="align-self:center;color:var(--mute)">${t.test === "final" && S.push && S.push.base != null ? "Day 2: " + S.push.base : "full push-ups"}</span></div>` : ""}${t.how ? `<details style="margin-top:6px"><summary style="cursor:pointer;font-weight:600;min-height:36px;display:flex;align-items:center">How to do it</summary><p>${esc(t.how)}</p></details>` : ""}${btn}</div></div>`;
   }).join("");
   $("memo").innerHTML = day.note ? `<p class="memo">${esc(day.note)}</p>` : "";
   $("note").value = S.notes[day.i] || "";
@@ -441,7 +457,7 @@ function renderPlan() {
     h += `<div class="wkh"><h2>${w === 0 ? "Trial week" : "Week " + w}</h2><span>${fmtDate(wd[0].date,{month:"short",day:"numeric"})} to ${fmtDate(wd[6].date,{month:"short",day:"numeric"})}, ${full}/7 done</span></div>`;
     h += wd.map(d => {
       const run = d.tasks.find(t => t.k === "run");
-      const bits = [d.d < 5 ? (w === 0 ? "F45 or HIIT" : "CrossFit") : null, run ? (run.mile ? "Mile test" : `Run ${mins(run.iv[0])} / walk ${mins(run.iv[1])} x${run.iv[2]}`) : null, d.tasks.find(t => t.k === "mob").x].filter(Boolean);
+      const bits = [d.d < 5 ? (w === 0 ? "F45 or HIIT" : "CrossFit") : null, run ? (run.mile ? "Mile test" : `Run ${mins(run.iv[0])} / walk ${mins(run.iv[1])} x${run.iv[2]}`) : null, (d.tasks.find(t => t.k === "push") || {}).t, d.tasks.find(t => t.k === "mob").x].filter(Boolean);
       return `<button class="row ${d.i===todayIdx?"now":""}" data-open="${d.i}"><span><b>${DN[d.d]}</b><small>${fmtDate(d.date,{month:"short",day:"numeric"})}</small></span><span class="what">${esc(bits.join(", "))}</span><span class="dot ${fc(d)}"></span></button>`;
     }).join("");
   }
@@ -473,6 +489,8 @@ function renderProg() {
     [`${cnt("cf")}/${tot("cf")}`, "workouts"],
     [`${cnt("run")}/${tot("run")}`, "runs"],
     [`${cnt("mob")}/${tot("mob")}`, "mobility and rest"],
+    [`${cnt("push")}/${tot("push")}`, "push-up sessions"],
+    [S.push && S.push.base != null ? (S.push.final != null ? `${S.push.base} to ${S.push.final}` : `${S.push.base}`) : "Dec 1", S.push && S.push.base != null ? (S.push.final != null ? "push-ups, start to finish" : "push-ups at the start") : "push-up test"],
     [`${dry}`, "days alcohol free"],
     [S.mile ? mmss(S.mile) : "Jan 2", S.mile ? "mile time" : "mile test"]
   ];
@@ -974,6 +992,7 @@ document.addEventListener("click", e => {
   if (b.id === "resetYes") { S.done = {}; S.notes = {}; S.food = {}; S.mile = null; save(); $("resetBox").innerHTML = '<button class="ghost" id="reset">Reset all progress</button>'; render(); return; }
   if (b.id === "resetNo") { $("resetBox").innerHTML = '<button class="ghost" id="reset">Reset all progress</button>'; return; }
 });
+document.addEventListener("input", e => { if (e.target.id === "pushIn") { S.push = S.push || {}; const v = e.target.value; if (v === "") delete S.push[e.target.dataset.test]; else { S.push[e.target.dataset.test] = Math.max(0, Math.round(+v)); S.done[S.sel + "-push"] = true; } save(); } });
 $("note").addEventListener("input", e => { const v = e.target.value; if (v) S.notes[S.sel] = v; else delete S.notes[S.sel]; save(); });
 document.addEventListener("keydown", e => {
   if (T || e.target.tagName === "TEXTAREA" || e.target.tagName === "INPUT") return;
